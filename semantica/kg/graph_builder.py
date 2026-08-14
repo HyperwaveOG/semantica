@@ -169,6 +169,7 @@ class GraphBuilder:
                 "target": obj_id,
                 "type": item.predicate,
                 "confidence": getattr(item, "confidence", 1.0),
+                "context": getattr(item, "context", ""),
                 "metadata": getattr(item, "metadata", {})
             }
             all_relationships.append(rel_dict)
