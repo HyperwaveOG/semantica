@@ -140,12 +140,7 @@ def handle_get_graph_summary(args: dict) -> dict:  # noqa: ARG001
         for n in all_nodes:
             t = str(n.get("type", "Unknown"))
             node_types[t] = node_types.get(t, 0) + 1
-        edge_count = 0
-        if hasattr(graph, "edge_count"):
-            try:
-                edge_count = graph.edge_count()
-            except Exception:
-                log.exception("graph.edge_count failed; defaulting edge_count to 0")
+        edge_count = get_edge_count(graph)
         return {
             "node_count": len(all_nodes),
             "edge_count": edge_count,

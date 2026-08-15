@@ -11,7 +11,7 @@ import json
 import logging
 
 from mcp import __version__
-from mcp.session import get_graph
+from mcp.session import get_edge_count, get_graph
 
 log = logging.getLogger("semantica.mcp.resources")
 
@@ -24,12 +24,7 @@ def _read_graph_summary(uri: str) -> dict:
         for n in all_nodes:
             t = str(n.get("type", "Unknown"))
             node_types[t] = node_types.get(t, 0) + 1
-        edge_count = 0
-        if hasattr(graph, "edge_count"):
-            try:
-                edge_count = graph.edge_count()
-            except Exception as exc:
-                log.debug("Unable to read graph edge_count(); defaulting to 0: %s", exc)
+        edge_count = get_edge_count(graph)
         data = {
             "node_count": len(all_nodes),
             "edge_count": edge_count,
