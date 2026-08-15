@@ -19,6 +19,7 @@ from typing import Any
 
 from mcp import __version__
 from mcp.resources import RESOURCE_DEFINITIONS, handle_resource_read
+from mcp.session import get_ontology
 from mcp.tools import TOOL_DEFINITIONS
 
 log = logging.getLogger("semantica.mcp.server")
@@ -56,6 +57,10 @@ _TOOL_INDEX: dict[str, dict] = {t["name"]: t for t in TOOL_DEFINITIONS}
 # ---------------------------------------------------------------------------
 
 def _handle_initialize(req_id: Any, params: dict) -> dict:
+    # Ontology gating (ontology-before-ingest): load SEMANTICA_ONTOLOGY, if
+    # set, eagerly here rather than on first add_relationship, so a bad
+    # ontology file surfaces at handshake time instead of mid-session.
+    get_ontology()
     return _ok(req_id, {
         "protocolVersion": "2024-11-05",
         "capabilities": {
