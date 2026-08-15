@@ -216,7 +216,12 @@ Add to your Q Developer MCP config:
 
 | Variable | Default | Description |
 |---|---|---|
-| `SEMANTICA_KG_PATH` | *(in-memory)* | Path to persist/load the graph (JSON file) |
+| `SEMANTICA_KG_PATH` | *(in-memory)* | Path to persist/load the graph on start (in-memory backend only, JSON file) |
+| `SEMANTICA_GRAPH_BACKEND` | *(in-memory)* | Set to `falkordb` to bind graph operations (`add_entity`/`add_relationship`/`search_graph`/`get_graph_summary`) to a `FalkorDBStore` instead of the in-memory session graph |
+| `SEMANTICA_GRAPH_HOST` | *(none)* | FalkorDB/Redis host — required when `SEMANTICA_GRAPH_BACKEND=falkordb` |
+| `SEMANTICA_GRAPH_PORT` | *(none)* | FalkorDB/Redis port — required when `SEMANTICA_GRAPH_BACKEND=falkordb` |
+| `SEMANTICA_GRAPH_NAME` | *(none)* | FalkorDB graph name — **required** when `SEMANTICA_GRAPH_BACKEND=falkordb`; never defaults, since FalkorDBStore's own default graph name (`"default"`) may already be a live graph on a shared server |
+| `SEMANTICA_ONTOLOGY` | *(none)* | Path to a semantica-format ontology JSON (`classes[]` + `properties[]`, each property carrying `domain`/`range`/`metadata.enforced`/`metadata.required_properties`). When set, every `add_relationship` is validated against it (ontology-before-ingest) — unknown types are rejected, and `enforced` properties additionally check domain/range and required metadata keys. Unset = current permissive behaviour |
 
 ---
 
@@ -227,7 +232,9 @@ mcp/
 ├── __init__.py          # Package entry, re-exports SemanticaMCPServer + main
 ├── __main__.py          # python -m mcp entry point
 ├── server.py            # SemanticaMCPServer class + stdio event loop
-├── session.py           # Lazy ContextGraph singleton (get_graph / reset_graph)
+├── session.py           # Lazy graph/ontology singletons (get_graph / get_ontology / get_edge_count / reset_graph)
+├── graph_backend.py      # FalkorDBSessionGraph — adapts FalkorDBStore to the ContextGraph-like interface
+├── ontology.py           # OntologyValidator — SEMANTICA_ONTOLOGY loading + add_relationship validation
 ├── schemas.py           # JSON Schema definitions for all tool inputs
 ├── tools/
 │   ├── __init__.py      # Assembles TOOL_DEFINITIONS list
