@@ -5,18 +5,49 @@ Graph tools — add entities/relationships, search, analytics, summary.
 from __future__ import annotations
 
 import logging
+import re
+import uuid
 
+from mcp.ontology import OntologyValidationError
 from mcp.schemas import ADD_ENTITY, ADD_RELATIONSHIP, EMPTY, GET_ANALYTICS, SEARCH_GRAPH
-from mcp.session import get_graph
+from mcp.session import get_edge_count, get_graph, get_ontology
 
 log = logging.getLogger("semantica.mcp.tools.graph")
 
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _slugify(text: str) -> str:
+    slug = _SLUG_RE.sub("-", text.strip().lower()).strip("-")
+    return slug
+
+
+def _generate_entity_id(label: str) -> str:
+    """Auto-generate a stable node id when the caller omits one.
+
+    Slugified from ``label`` (with a short random suffix to avoid
+    collisions) when a usable label is given, otherwise a plain random id.
+    """
+    label = (label or "").strip()
+    slug = _slugify(label) if label else ""
+    suffix = uuid.uuid4().hex[:8]
+    return f"{slug}-{suffix}" if slug else f"entity-{uuid.uuid4().hex}"
+
 
 def handle_add_entity(args: dict) -> dict:
-    """Add a node/entity to the Semantica knowledge graph."""
-    node_id = args.get("id", "").strip()
+    """Add a node/entity to the Semantica knowledge graph.
+
+    ``id`` is optional: when omitted (or blank), a stable id is
+    auto-generated — slugified from ``label`` when given, else random —
+    and returned in the response as ``id`` with ``id_generated: true``.
+    Explicit-id behaviour is unchanged.
+    """
+    raw_id = args.get("id")
+    node_id = str(raw_id).strip() if raw_id is not None else ""
+    id_generated = False
     if not node_id:
-        return {"error": "id is required"}
+        node_id = _generate_entity_id(str(args.get("label", "")))
+        id_generated = True
     try:
         graph = get_graph()
         graph.add_node(
@@ -25,26 +56,48 @@ def handle_add_entity(args: dict) -> dict:
             node_type=args.get("type", "Entity"),
             metadata=args.get("metadata", {}),
         )
-        return {"status": "added", "id": node_id, "type": args.get("type", "Entity")}
+        result = {"status": "added", "id": node_id, "type": args.get("type", "Entity")}
+        if id_generated:
+            result["id_generated"] = True
+        return result
     except Exception as exc:
         log.exception("add_entity failed")
         return {"error": str(exc)}
 
 
 def handle_add_relationship(args: dict) -> dict:
-    """Add a directed relationship (edge) between two entities."""
+    """Add a directed relationship (edge) between two entities.
+
+    When SEMANTICA_ONTOLOGY is configured (see mcp/ontology.py), the
+    relationship is validated against the declared vocabulary before being
+    written: unknown types are rejected outright; for properties whose
+    metadata.enforced is true, domain/range are checked (when the
+    endpoints carry a resolvable type) and metadata.required_properties
+    keys must be present. No ontology configured == unchanged permissive
+    behaviour.
+    """
     source = args.get("source", "").strip()
     target = args.get("target", "").strip()
     if not source or not target:
         return {"error": "source and target are required"}
     rel_type = args.get("type", "RELATED_TO")
+    metadata = args.get("metadata", {}) or {}
     try:
         graph = get_graph()
+        ontology = get_ontology()
+        if ontology is not None:
+            find_node = getattr(graph, "find_node", None)
+            source_node = find_node(source) if callable(find_node) else None
+            target_node = find_node(target) if callable(find_node) else None
+            try:
+                ontology.validate_relationship(rel_type, metadata, source_node, target_node)
+            except OntologyValidationError as exc:
+                return {"error": str(exc), "ontology": ontology.name}
         graph.add_edge(
             source_id=source,
             target_id=target,
             edge_type=rel_type,
-            metadata=args.get("metadata", {}),
+            metadata=metadata,
         )
         return {"status": "added", "source": source, "target": target, "type": rel_type}
     except Exception as exc:
