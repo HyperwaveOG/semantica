@@ -44,7 +44,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sys
+import uuid
 from typing import Any
 
 # `semantica.__version__` is the authoritative package version — it is kept in
@@ -79,6 +81,55 @@ def _get_graph():
             except Exception as exc:
                 log.warning("Could not load graph from %s: %s", kg_path, exc)
     return _graph
+
+
+# The two helpers below mirror mcp/tools/graph.py:_generate_entity_id and
+# mcp/session.py:get_edge_count. They are duplicated rather than imported:
+# the wheel only ships the `semantica*` and `integrations*` packages, so the
+# top-level `mcp/` package does not exist in an installed environment (and
+# its name collides with the PyPI MCP SDK).
+
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _slugify(text: str) -> str:
+    return _SLUG_RE.sub("-", text.strip().lower()).strip("-")
+
+
+def _generate_entity_id(label: str) -> str:
+    """Auto-generate a stable node id when the caller omits one.
+
+    Slugified from ``label`` (with a short random suffix to avoid
+    collisions) when a usable label is given, otherwise a plain random id.
+    """
+    label = (label or "").strip()
+    slug = _slugify(label) if label else ""
+    suffix = uuid.uuid4().hex[:8]
+    return f"{slug}-{suffix}" if slug else f"entity-{uuid.uuid4().hex}"
+
+
+def _get_edge_count(graph: Any) -> int:
+    """Return the number of edges in *graph*, whatever the backend.
+
+    Prefers ``graph.stats()['edge_count']`` (the source of truth on
+    ContextGraph), falls back to an ``edge_count`` attribute/method if
+    present, then to counting ``find_edges()``. Returns 0 if none of
+    those are available, but never raises — callers treat this as
+    best-effort reporting.
+    """
+    try:
+        if hasattr(graph, "stats"):
+            stats = graph.stats()
+            if isinstance(stats, dict) and "edge_count" in stats:
+                return int(stats["edge_count"])
+        if hasattr(graph, "edge_count"):
+            ec = graph.edge_count
+            return int(ec() if callable(ec) else ec)
+        if hasattr(graph, "find_edges"):
+            return len(list(graph.find_edges()))
+    except Exception:
+        log.exception("Unable to compute edge_count for graph backend %r", type(graph).__name__)
+    return 0
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -199,16 +250,28 @@ def _tool_get_causal_chain(args: dict) -> dict:
 
 
 def _tool_add_entity(args: dict) -> dict:
-    """Add a node/entity to the knowledge graph."""
-    node_id = args.get("id", "")
+    """Add a node/entity to the knowledge graph.
+
+    ``id`` is optional: when omitted (or blank), a stable id is
+    auto-generated — slugified from ``label`` when given, else random —
+    and returned in the response as ``id`` with ``id_generated: true``.
+    Explicit-id behaviour is unchanged.
+    """
+    raw_id = args.get("id")
+    node_id = str(raw_id).strip() if raw_id is not None else ""
+    id_generated = False
+    if not node_id:
+        node_id = _generate_entity_id(str(args.get("label", "")))
+        id_generated = True
     label = args.get("label", node_id)
     node_type = args.get("type", "Entity")
-    if not node_id:
-        return {"error": "id is required"}
     graph = _get_graph()
     graph.add_node(node_id=node_id, label=label, node_type=node_type,
                    metadata=args.get("metadata", {}))
-    return {"status": "added", "id": node_id}
+    result = {"status": "added", "id": node_id}
+    if id_generated:
+        result["id_generated"] = True
+    return result
 
 
 def _tool_add_relationship(args: dict) -> dict:
@@ -246,7 +309,7 @@ def _tool_get_graph_analytics(args: dict) -> dict:
         centrality = CentralityCalculator().calculate_pagerank(graph)
         communities = CommunityDetector().detect_communities(graph)
         node_count = len(list(graph.find_nodes()))
-        edge_count = getattr(graph, "edge_count", lambda: 0)()
+        edge_count = _get_edge_count(graph)
         return {
             "node_count": node_count,
             "edge_count": edge_count,
@@ -384,12 +447,18 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "id":       {"type": "string", "description": "Unique node ID"},
+                "id": {
+                    "type": "string",
+                    "description": (
+                        "Unique node ID. Optional — when omitted, a stable id "
+                        "is auto-generated (slugified from 'label' when given, "
+                        "else a random id) and returned in the response."
+                    ),
+                },
                 "label":    {"type": "string", "description": "Human-readable label"},
                 "type":     {"type": "string", "description": "Node type, e.g. 'Person', 'Organisation'"},
                 "metadata": {"type": "object", "description": "Additional properties"},
             },
-            "required": ["id"],
         },
         "_handler": _tool_add_entity,
     },
