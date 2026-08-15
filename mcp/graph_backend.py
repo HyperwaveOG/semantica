@@ -12,6 +12,16 @@ FalkorDB relationships are created from *internal* node ids
 string ids used everywhere else in the MCP surface — so every node created
 here also gets a ``semantica_id`` property, and ``add_edge``/``find_node``
 resolve that property back to an internal id before talking to the store.
+
+The extra narrow interface beyond the ContextGraph shape —
+``find_live_edges`` / ``close_live_edges`` — backs the supersession bridge
+(specs/kg/supersession-spec.md): ``mcp/tools/graph.py:handle_add_relationship``
+calls them to auto-supersede single-valued edge types and to detect
+contradiction candidates on every other declared type. The in-memory
+ContextGraph backend gets the same capability without touching semantica's
+core class — handle_add_relationship mutates its public ``.edges`` list of
+``ContextEdge`` objects directly for that path (both are `mcp/` files; see
+that module's docstring for the split).
 """
 
 from __future__ import annotations
@@ -19,6 +29,8 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any, Dict, List, Optional
+
+from semantica.graph_store.query_sanitize import sanitize_identifier
 
 log = logging.getLogger("semantica.mcp.graph_backend")
 
@@ -138,8 +150,17 @@ class FalkorDBSessionGraph:
         **properties,
     ) -> bool:
         properties = dict(properties)
-        properties.pop("valid_from", None)
-        properties.pop("valid_until", None)
+        # Unlike add_node() (which deliberately mirrors ContextGraph's node
+        # behaviour of NOT exposing valid_from/valid_until via find_node()),
+        # ContextGraph's own find_edges() DOES expose them as first-class
+        # per-edge fields (semantica/context/context_graph.py) — and the
+        # supersession bridge (specs/kg/supersession-spec.md) both reads and
+        # writes them here. Store them as real (primitive-string) edge
+        # properties when given; omit the key entirely rather than writing
+        # an explicit null when not, so every pre-existing caller that never
+        # passes them sees byte-identical edges to before this change.
+        valid_from = properties.pop("valid_from", None)
+        valid_until = properties.pop("valid_until", None)
 
         source_internal = self._resolve_internal_id(source_id)
         target_internal = self._resolve_internal_id(target_id)
@@ -157,6 +178,10 @@ class FalkorDBSessionGraph:
             )
 
         properties["weight"] = weight
+        if valid_from is not None:
+            properties["valid_from"] = valid_from
+        if valid_until is not None:
+            properties["valid_until"] = valid_until
         properties = _encode_properties(properties)
         self._store.create_relationship(
             source_internal, target_internal, edge_type, properties
@@ -190,6 +215,80 @@ class FalkorDBSessionGraph:
             node_id = props.get(ID_PROPERTY, row.get("id"))
             out.append(self._node_to_dict(node_id, props, row.get("labels")))
         return out[skip : skip + limit] if limit is not None else out[skip:]
+
+    # ------------------------------------------------------------------
+    # supersession bridge (specs/kg/supersession-spec.md) — used by
+    # mcp/tools/graph.py:handle_add_relationship, never called directly by
+    # tool schemas. "Live" == no valid_until property set.
+    # ------------------------------------------------------------------
+    def find_live_edges(self, source_id: str, edge_type: str) -> List[Dict[str, Any]]:
+        """Return every live (``valid_until IS NULL``) *edge_type* edge out of
+        *source_id*, each as ``{"target": <caller id>, "properties": {...}}``.
+
+        Used to find the edge(s) a new same-(source, type) edge would close
+        (rule 1, single-valued types) or conflict with (rule 2, contradiction
+        candidates on every other declared type). Returns ``[]`` when
+        *source_id* itself is unknown — an absent source has no live edges to
+        report, not an error here (the caller's own add_edge() raises on a
+        genuinely missing endpoint).
+        """
+        source_internal = self._resolve_internal_id(source_id)
+        if source_internal is None:
+            return []
+        safe_type = sanitize_identifier(edge_type, "relationship type")
+        result = self._store.execute_query(
+            f"""
+            MATCH (a)-[r:{safe_type}]->(b)
+            WHERE id(a) = $source_internal AND r.valid_until IS NULL
+            RETURN b.{ID_PROPERTY} as target, r
+            """,
+            {"source_internal": source_internal},
+        )
+        out: List[Dict[str, Any]] = []
+        for row in result.get("records") or []:
+            target, raw_props = row[0], row[1]
+            props = dict(raw_props) if hasattr(raw_props, "__iter__") else {}
+            out.append({"target": target, "properties": _decode_properties(props)})
+        return out
+
+    def close_live_edges(
+        self,
+        source_id: str,
+        edge_type: str,
+        closing_ts: str,
+        superseded_by: str,
+        source_stamp: str,
+    ) -> int:
+        """Atomically stamp every live *edge_type* edge out of *source_id*
+        closed: ``valid_until``/``superseded_at`` = *closing_ts*,
+        ``superseded_by`` = *superseded_by*, ``source`` = *source_stamp*.
+
+        One Cypher statement — FalkorDB executes a single query as one
+        server-side operation, so every currently-live matching edge closes
+        together, not one-at-a-time. Returns the count closed (0 when there
+        was nothing live to close, e.g. the type's first-ever edge from this
+        source).
+        """
+        source_internal = self._resolve_internal_id(source_id)
+        if source_internal is None:
+            return 0
+        safe_type = sanitize_identifier(edge_type, "relationship type")
+        result = self._store.execute_query(
+            f"""
+            MATCH (a)-[r:{safe_type}]->(b)
+            WHERE id(a) = $source_internal AND r.valid_until IS NULL
+            SET r.valid_until = $closing_ts, r.superseded_at = $closing_ts,
+                r.superseded_by = $superseded_by, r.source = $source_stamp
+            RETURN id(r) as rel_id
+            """,
+            {
+                "source_internal": source_internal,
+                "closing_ts": closing_ts,
+                "superseded_by": superseded_by,
+                "source_stamp": source_stamp,
+            },
+        )
+        return len(result.get("records") or [])
 
     def stats(self) -> Dict[str, Any]:
         raw = self._store.get_stats()

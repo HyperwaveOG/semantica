@@ -22,6 +22,15 @@ Ontology gating (ontology-before-ingest):
     file. It is loaded once (lazily, on first access — see get_ontology())
     and used by mcp/tools/graph.py to validate every add_relationship
     call. Unset -> no ontology, current permissive behaviour, unchanged.
+
+Contradiction-candidate staging (specs/kg/supersession-spec.md rule 2,
+"semi-automatic means the candidate queue is automatic; the closing is
+not"): a session-scoped list, populated by mcp/tools/graph.py's
+handle_add_relationship when a declared-but-not-single-valued relationship
+type receives a same-(source, type) edge with a different target (or an
+explicit CONTRADICTS type). Never auto-closed here or anywhere in this
+module — read via get_contradiction_candidates() / the list_contradiction_
+candidates MCP tool, closed only by a human/decision-log action elsewhere.
 """
 
 from __future__ import annotations
@@ -36,6 +45,10 @@ _graph: Optional[Any] = None
 
 _ontology: Optional[Any] = None
 _ontology_loaded: bool = False
+
+# Contradiction-candidate staging list (supersession-spec.md rule 2). Session-
+# scoped, same lifetime as _graph — cleared by reset_graph() for test isolation.
+_contradiction_candidates: list = []
 
 
 def get_graph() -> Any:
@@ -169,6 +182,23 @@ def get_ontology() -> Optional[Any]:
     return _ontology
 
 
+def get_contradiction_candidates() -> list:
+    """Return a shallow copy of the staged contradiction candidates.
+
+    Never auto-closed — this list only grows (via add_contradiction_candidate)
+    until a human/decision-log action resolves an entry elsewhere. Copy is
+    returned so callers cannot mutate the live list out from under later
+    writers.
+    """
+    return list(_contradiction_candidates)
+
+
+def add_contradiction_candidate(record: dict) -> dict:
+    """Append *record* to the staging list and return it unchanged."""
+    _contradiction_candidates.append(record)
+    return record
+
+
 def reset_graph() -> None:
     """Reset the singletons (mainly useful in tests)."""
     global _graph, _ontology, _ontology_loaded
@@ -180,3 +210,4 @@ def reset_graph() -> None:
     _graph = None
     _ontology = None
     _ontology_loaded = False
+    _contradiction_candidates.clear()

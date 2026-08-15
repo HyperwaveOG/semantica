@@ -71,6 +71,7 @@ def _read_schema_info(uri: str) -> dict:
             "get_causal_chain", "analyze_decision_impact",
             "add_entity", "add_relationship", "search_graph",
             "get_graph_summary", "get_graph_analytics",
+            "list_contradiction_candidates",
             "run_reasoning", "abductive_reasoning",
             "export_graph", "get_provenance",
         ],

@@ -17,6 +17,14 @@ every ``add_relationship`` call against it:
 No ``SEMANTICA_ONTOLOGY`` set == current permissive behaviour, unchanged.
 
 Three-verdict spirit: reject loudly, never silently drop.
+
+Supersession bridge (specs/kg/supersession-spec.md, cited not restated): a
+property's ``metadata`` block may also carry ``single_valued: true`` — rule 1's
+"exactly one current parent" shape (first citizen: ``UNDER``). ``is_single_valued()``
+below is the one lookup helper; ``mcp/tools/graph.py:handle_add_relationship``
+is the enforcement point (bi-temporal auto-supersede for single-valued types,
+contradiction-candidate staging for every other declared type — never here,
+this module only ANSWERS "is this type single-valued", it does not write).
 """
 
 from __future__ import annotations
@@ -117,3 +125,19 @@ class OntologyValidator:
                 f"relationship '{rel_type}' is missing required propert{plural}: "
                 f"{', '.join(missing)}"
             )
+
+    def is_single_valued(self, rel_type: str) -> bool:
+        """Return True when *rel_type* is declared ``single_valued: true``.
+
+        supersession-spec.md rule 1: a single-valued edge type (first citizen:
+        ``UNDER`` — exactly one current parent) closes its previous same-
+        ``(source, type)`` edge THE MOMENT a new one lands. An undeclared type,
+        or a declared one that omits the flag, is NOT single-valued — this
+        defaults to rule 2's "multi-valued types never auto-invalidate", never
+        to silent auto-closing.
+        """
+        prop = self.properties.get(rel_type)
+        if prop is None:
+            return False
+        prop_metadata = prop.get("metadata") or {}
+        return bool(prop_metadata.get("single_valued", False))
