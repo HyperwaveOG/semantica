@@ -524,7 +524,7 @@ class FalkorDBStore:
                 row = result.result_set[0]
                 return {
                     "id": row[0],
-                    "properties": dict(row[1]) if len(row) > 1 else properties,
+                    "properties": dict(row[1]) if len(row) > 1 and hasattr(row[1], "__iter__") else properties,
                     "labels": row[2] if len(row) > 2 else [],
                 }
             else:
