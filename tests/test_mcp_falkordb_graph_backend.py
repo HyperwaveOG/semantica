@@ -171,6 +171,35 @@ class TestMCPFalkorDBGraphBackend(unittest.TestCase):
         )
         self.assertIn("error", response)
 
+    def test_find_live_edges_returns_edge_properties(self):
+        """The falkordb client returns Edge objects, which are NOT iterable —
+        `dict(raw) if hasattr(raw, "__iter__") else {}` therefore ALWAYS took
+        the `{}` branch, silently dropping every live edge's properties
+        (stamps, anchors, metadata). Same bug class as update_node's
+        dict(row[1]) crash, but failing silent instead of loud. The fix reads
+        the client object's `.properties` first."""
+        from mcp.tools.graph import handle_add_entity, handle_add_relationship
+
+        self._bind_env()
+
+        handle_add_entity({"id": "fle-src", "label": "Src", "type": "Project"})
+        handle_add_entity({"id": "fle-dst", "label": "Dst", "type": "Project"})
+        handle_add_relationship(
+            {
+                "source": "fle-src",
+                "target": "fle-dst",
+                "type": "RELATED_TO",
+                "metadata": {"note": "live-edge properties must survive"},
+            }
+        )
+
+        graph = get_graph()
+        live = graph.find_live_edges("fle-src", "RELATED_TO")
+        self.assertEqual(len(live), 1, live)
+        props = live[0]["properties"]
+        self.assertTrue(props, "live edge came back with EMPTY properties")
+        self.assertIn("live-edge properties must survive", str(props))
+
 
 if __name__ == "__main__":
     unittest.main()

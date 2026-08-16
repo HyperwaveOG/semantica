@@ -247,7 +247,16 @@ class FalkorDBSessionGraph:
         out: List[Dict[str, Any]] = []
         for row in result.get("records") or []:
             target, raw_props = row[0], row[1]
-            props = dict(raw_props) if hasattr(raw_props, "__iter__") else {}
+            # The falkordb client returns an Edge OBJECT here — it is not
+            # iterable, so the old `dict(raw) if hasattr(raw, "__iter__")`
+            # guard silently produced {} for every real result. Its
+            # properties live on `.properties`.
+            if hasattr(raw_props, "properties"):
+                props = dict(raw_props.properties)
+            elif hasattr(raw_props, "__iter__"):
+                props = dict(raw_props)
+            else:
+                props = {}
             out.append({"target": target, "properties": _decode_properties(props)})
         return out
 
