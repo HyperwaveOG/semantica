@@ -36,6 +36,34 @@ def handle_export_graph(args: dict) -> dict:
                     edges = list(graph.find_edges())
                 except Exception as exc:
                     log.debug("Failed to collect edges during JSON export; continuing with empty edges: %s", exc)
+            elif hasattr(graph, "edges_of"):
+                # FalkorDBSessionGraph (mcp/graph_backend.py) has no bulk
+                # find_edges() -- only edges_of(node_id), the same per-node
+                # surface handle_get_provenance already reads. Walk every
+                # exported node's OUTBOUND edges only (edges_of reports each
+                # edge from both endpoints, 'out' at the source / 'in' at the
+                # target) and flatten to the same flat {source, target, type,
+                # metadata} shape ContextGraph.find_edges() returns.
+                try:
+                    for n in nodes:
+                        node_id = n.get("id") if isinstance(n, dict) else None
+                        if not node_id:
+                            continue
+                        for e in graph.edges_of(node_id, live_only=False):
+                            if e.get("direction") != "out":
+                                continue
+                            props = e.get("properties") or {}
+                            edges.append({
+                                "source": node_id,
+                                "target": e.get("other_id"),
+                                "type": e.get("type"),
+                                "weight": props.get("weight", 1.0),
+                                "metadata": props.get("metadata", {}) or {},
+                                "valid_from": props.get("valid_from"),
+                                "valid_until": props.get("valid_until"),
+                            })
+                except Exception as exc:
+                    log.debug("Failed to collect edges via edges_of during JSON export; continuing with empty edges: %s", exc)
             payload: dict = {"nodes": nodes, "edges": edges}
             if include_metadata:
                 payload["meta"] = {
