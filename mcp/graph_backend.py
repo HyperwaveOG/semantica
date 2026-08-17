@@ -217,6 +217,71 @@ class FalkorDBSessionGraph:
         return out[skip : skip + limit] if limit is not None else out[skip:]
 
     # ------------------------------------------------------------------
+    # decisions family adapter — find_similar_decisions is the one method
+    # mcp/tools/decisions.py's query_decisions/find_precedents call that
+    # ContextGraph implements (semantica/context/context_graph.py) via its
+    # own in-memory self._decisions index (populated by record_decision,
+    # which is not implemented on this backend either — a separate,
+    # already-tracked gap, left alone here). This backend has no such
+    # private index to draw on, so it searches decision-typed NODES
+    # directly through find_nodes() instead — the same narrow interface
+    # every other backend-agnostic handler in mcp/tools/*.py already uses.
+    # ------------------------------------------------------------------
+    def find_similar_decisions(
+        self,
+        scenario: str,
+        category: Optional[str] = None,
+        max_results: int = 10,
+        min_similarity: float = 0.3,
+    ) -> List[Dict[str, Any]]:
+        """Content-similarity search over decision-typed nodes.
+
+        Mirrors ContextGraph.find_precedents_by_scenario's word-overlap
+        (Jaccard) content scoring (_calculate_decision_content_similarity)
+        so results are shaped identically on both backends: a list of
+        ``{"decision": {...}, "similarity": float, "content_similarity":
+        float, "structural_similarity": float}`` dicts, sorted by
+        similarity descending. ``structural_similarity`` is always 0.0 here
+        — this backend has no graph-traversal similarity pass (ContextGraph
+        only computes one when its own advanced_analytics is enabled).
+        """
+        scenario_words = set(scenario.lower().split())
+        candidates: List[Dict[str, Any]] = []
+        for node in self.find_nodes(node_type="decision"):
+            meta = node.get("metadata") or {}
+            if category and meta.get("category") != category:
+                continue
+            decision_scenario = meta.get("scenario") or node.get("content", "")
+            reasoning = meta.get("reasoning", "")
+            entities = meta.get("entities") or []
+            entities_text = " ".join(entities) if isinstance(entities, list) else str(entities)
+            decision_text = f"{decision_scenario} {reasoning} {entities_text}"
+            decision_words = set(decision_text.lower().split())
+            union = scenario_words | decision_words
+            similarity = len(scenario_words & decision_words) / len(union) if union else 0.0
+            if similarity < min_similarity:
+                continue
+            decision = {
+                "id": node.get("id"),
+                "category": meta.get("category"),
+                "scenario": decision_scenario,
+                "reasoning": reasoning,
+                "outcome": meta.get("outcome"),
+                "confidence": meta.get("confidence"),
+                "entities": entities,
+                "decision_maker": meta.get("decision_maker"),
+            }
+            candidates.append({
+                "decision": decision,
+                "similarity": similarity,
+                "content_similarity": similarity,
+                "structural_similarity": 0.0,
+            })
+
+        candidates.sort(key=lambda c: c["similarity"], reverse=True)
+        return candidates[:max_results]
+
+    # ------------------------------------------------------------------
     # supersession bridge (specs/kg/supersession-spec.md) — used by
     # mcp/tools/graph.py:handle_add_relationship, never called directly by
     # tool schemas. "Live" == no valid_until property set.
