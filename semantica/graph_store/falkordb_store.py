@@ -53,6 +53,20 @@ except (ImportError, OSError):
     FalkorDB = None
 
 
+def _node_props(raw) -> dict:
+    """Properties of a falkordb client Node/Edge result cell. The client's objects are NOT
+    iterable — `dict(raw) if hasattr(raw, "__iter__") else {}` always took the {} branch on real
+    results, silently dropping every property (third instance of this bug class: update_node
+    crash fixed in e78f6bd, find_live_edges silent-drop fixed in 6e5e7b1, this one starved
+    get_nodes/get_relationships/neighbors — and with them search_graph's whole result surface).
+    Read `.properties` first; keep the iterable path for mapping-shaped test doubles."""
+    if hasattr(raw, "properties"):
+        return dict(raw.properties)
+    if hasattr(raw, "__iter__"):
+        return dict(raw)
+    return {}
+
+
 class FalkorDBClient:
     """FalkorDB client wrapper."""
 
@@ -470,7 +484,7 @@ class FalkorDBStore:
                 if len(row) >= 2:
                     node_data = {
                         "id": row[0],
-                        "properties": dict(row[1]) if hasattr(row[1], "__iter__") else {},
+                        "properties": _node_props(row[1]),
                     }
                     if len(row) >= 3:
                         node_data["labels"] = row[2] if isinstance(row[2], list) else []
@@ -524,7 +538,7 @@ class FalkorDBStore:
                 row = result.result_set[0]
                 return {
                     "id": row[0],
-                    "properties": dict(row[1]) if len(row) > 1 and hasattr(row[1], "__iter__") else properties,
+                    "properties": _node_props(row[1]) if len(row) > 1 else properties,
                     "labels": row[2] if len(row) > 2 else [],
                 }
             else:
@@ -706,7 +720,7 @@ class FalkorDBStore:
                         "end_node_id": row[3],
                     }
                     if len(row) > 4:
-                        rel_data["properties"] = dict(row[4]) if hasattr(row[4], "__iter__") else {}
+                        rel_data["properties"] = _node_props(row[4])
                     relationships.append(rel_data)
 
             return relationships
@@ -836,7 +850,7 @@ class FalkorDBStore:
                 if len(row) >= 2:
                     neighbors.append({
                         "id": row[0],
-                        "properties": dict(row[1]) if hasattr(row[1], "__iter__") else {},
+                        "properties": _node_props(row[1]),
                         "labels": row[2] if len(row) > 2 else [],
                     })
 

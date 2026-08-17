@@ -273,6 +273,9 @@ def handle_search_graph(args: dict) -> dict:
             n for n in nodes
             if q in str(n.get("label", "")).lower()
             or q in str(n.get("id", "")).lower()
+            # FalkorDB-backed nodes carry label INSIDE metadata (_node_to_dict shape) — without
+            # this leg, search silently degraded to id-substring matching on that backend.
+            or q in str((n.get("metadata") or {}).get("label", "")).lower()
         ][:limit]
         return {"results": matched, "count": len(matched), "query": query}
     except Exception as exc:
