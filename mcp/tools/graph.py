@@ -337,7 +337,13 @@ def handle_get_graph_analytics(args: dict) -> dict:
         if compute_all or "pagerank" in requested:
             try:
                 pr = CentralityCalculator().calculate_pagerank(graph)
-                items = pr.items() if hasattr(pr, "items") else []
+                # calculate_pagerank returns {"centrality": {node_id: score},
+                # "rankings": [...]}, not a flat {node_id: score} mapping —
+                # read the "centrality" sub-dict (a bare pr.items() yields
+                # ("centrality", {...}) / ("rankings", [...]) pairs, and
+                # sorting those by x[1] compares a dict against a list).
+                centrality = pr.get("centrality", {}) if isinstance(pr, dict) else {}
+                items = centrality.items() if hasattr(centrality, "items") else []
                 result["pagerank"] = sorted(items, key=lambda x: x[1], reverse=True)[:top_n]
             except Exception as exc:
                 result["pagerank_error"] = str(exc)

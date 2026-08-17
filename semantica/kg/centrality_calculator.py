@@ -747,10 +747,45 @@ class CentralityCalculator:
             raise RuntimeError(f"PageRank calculation failed: {str(e)}")
     
     def _filter_nodes_by_labels(self, graph: Any, node_labels: Optional[List[str]]) -> List[str]:
-        """Filter nodes by specified labels."""
+        """Filter nodes by specified labels.
+
+        Backend-agnostic: prefers ``graph.find_nodes()`` — the narrow read
+        interface both ``semantica.context.ContextGraph`` and the FalkorDB-
+        backed ``FalkorDBSessionGraph`` (mcp/graph_backend.py) implement, and
+        every other mcp/tools/*.py handler already calls without branching on
+        backend type (see mcp/tools/graph.py's handle_get_graph_summary).
+        Neither backend exposes a *callable* networkx-style ``graph.nodes()``
+        (ContextGraph.nodes is a plain ``Dict[str, ContextNode]``;
+        FalkorDBSessionGraph has no ``.nodes`` attribute at all), so the old
+        ``hasattr(graph, 'nodes')`` check either crashed (``'dict' object is
+        not callable``) or silently returned no nodes. The networkx-style
+        fallback below still serves real ``networkx.Graph``/``DiGraph``
+        callers, which have no ``find_nodes`` method.
+        """
+        find_nodes = getattr(graph, "find_nodes", None)
+        if callable(find_nodes):
+            try:
+                all_nodes = list(find_nodes())
+            except TypeError:
+                all_nodes = []
+            ids: List[str] = []
+            for n in all_nodes:
+                if not isinstance(n, dict):
+                    continue
+                node_id = n.get("id")
+                if node_id is None:
+                    continue
+                if node_labels is None:
+                    ids.append(node_id)
+                    continue
+                node_label = n.get("label") or n.get("type")
+                if node_label in node_labels:
+                    ids.append(node_id)
+            return ids
+
         if node_labels is None:
             return list(graph.nodes()) if hasattr(graph, 'nodes') else []
-        
+
         filtered_nodes = []
         for node in graph.nodes():
             if hasattr(graph, 'nodes'):
@@ -762,13 +797,13 @@ class CentralityCalculator:
                 else:
                     # Fallback - include all nodes if no label information
                     filtered_nodes.append(node)
-        
+
         return filtered_nodes
-    
+
     def _get_filtered_neighbors(
-        self, 
-        graph: Any, 
-        node: str, 
+        self,
+        graph: Any,
+        node: str,
         relationship_types: Optional[List[str]]
     ) -> List[str]:
         """Get neighbors filtered by relationship types."""
@@ -782,9 +817,24 @@ class CentralityCalculator:
                     n.get("id") for n in neighbors
                     if isinstance(n, dict) and n.get("id")
                 ]
+        elif hasattr(graph, 'edges_of'):
+            # FalkorDBSessionGraph (mcp/graph_backend.py): no bulk
+            # .neighbors()/.get_neighbors(), but edges_of() reports every
+            # edge touching *node* with direction + type + the other side's
+            # caller-facing id already resolved — filter to outbound edges
+            # (this method computes an OUT-adjacency matrix) and apply the
+            # relationship-type filter directly, since this backend has no
+            # get_edge_data() for the generic filter block below to use.
+            out_edges = [
+                e for e in graph.edges_of(node, live_only=False)
+                if e.get("direction") == "out"
+            ]
+            if relationship_types is not None:
+                out_edges = [e for e in out_edges if e.get("type") in relationship_types]
+            return [e.get("other_id") for e in out_edges if e.get("other_id")]
         else:
             neighbors = []
-        
+
         # Filter by relationship types if specified
         if relationship_types is not None and hasattr(graph, 'get_edge_data'):
             filtered_neighbors = []
@@ -795,5 +845,5 @@ class CentralityCalculator:
                     if edge_type in relationship_types:
                         filtered_neighbors.append(neighbor)
             return filtered_neighbors
-        
+
         return neighbors
