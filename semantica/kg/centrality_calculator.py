@@ -544,6 +544,43 @@ class CentralityCalculator:
                     if src not in adjacency[tgt]:
                         adjacency[tgt].append(src)
             return dict(adjacency)
+        elif hasattr(graph, "find_nodes") and hasattr(graph, "edges_of"):
+            # FalkorDBSessionGraph (mcp/graph_backend.py): none of the branches
+            # above match (no .relationships / .get_relationships() / plain-list
+            # .edges), so without this branch `relationships` silently stayed []
+            # and every caller (calculate_degree_centrality,
+            # calculate_betweenness_centrality, and — via the shared helper —
+            # calculate_closeness_centrality/calculate_eigenvector_centrality)
+            # returned an EMPTY adjacency/centrality dict regardless of real node
+            #/edge count, with no exception raised. Same underlying shape as the
+            # pre-afac4c7 pagerank node-filter bug (_filter_nodes_by_labels), just
+            # via this helper and silent instead of a raised ValueError. Confirmed
+            # live against semantica_kg_v1 (3,318 nodes / 11,023 edges): this
+            # method returned {} before this fix. find_nodes()/edges_of() is the
+            # narrow interface this backend does implement (same one
+            # _filter_nodes_by_labels/_get_filtered_neighbors already prefer).
+            try:
+                all_nodes = list(graph.find_nodes())
+            except TypeError:
+                all_nodes = []
+            for n in all_nodes:
+                if not isinstance(n, dict):
+                    continue
+                node_id = n.get("id")
+                if not node_id:
+                    continue
+                adjacency.setdefault(node_id, [])
+                for edge in graph.edges_of(node_id, live_only=False):
+                    if edge.get("direction") != "out":
+                        continue
+                    other_id = edge.get("other_id")
+                    if not other_id:
+                        continue
+                    if other_id not in adjacency[node_id]:
+                        adjacency[node_id].append(other_id)
+                    if node_id not in adjacency[other_id]:
+                        adjacency[other_id].append(node_id)
+            return dict(adjacency)
 
         # Build adjacency
         for rel in relationships:

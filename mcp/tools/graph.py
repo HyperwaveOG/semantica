@@ -351,7 +351,12 @@ def handle_get_graph_analytics(args: dict) -> dict:
         if compute_all or "betweenness" in requested:
             try:
                 bc = CentralityCalculator().calculate_betweenness_centrality(graph)
-                items = bc.items() if hasattr(bc, "items") else []
+                # Same return shape as calculate_pagerank -- {"centrality": {...},
+                # "rankings": [...]} -- not a flat {node_id: score} mapping. Read
+                # the "centrality" sub-dict (see the pagerank leg's comment above
+                # for why a bare bc.items() crashes sorted()).
+                centrality = bc.get("centrality", {}) if isinstance(bc, dict) else {}
+                items = centrality.items() if hasattr(centrality, "items") else []
                 result["betweenness"] = sorted(items, key=lambda x: x[1], reverse=True)[:top_n]
             except Exception as exc:
                 result["betweenness_error"] = str(exc)
@@ -367,7 +372,12 @@ def handle_get_graph_analytics(args: dict) -> dict:
         if compute_all or "degree" in requested:
             try:
                 deg = CentralityCalculator().calculate_degree_centrality(graph)
-                items = deg.items() if hasattr(deg, "items") else []
+                # Same return shape as calculate_pagerank -- {"centrality": {...},
+                # "rankings": [...]} -- not a flat {node_id: score} mapping. Read
+                # the "centrality" sub-dict (see the pagerank leg's comment above
+                # for why a bare deg.items() crashes sorted()).
+                centrality = deg.get("centrality", {}) if isinstance(deg, dict) else {}
+                items = centrality.items() if hasattr(centrality, "items") else []
                 result["degree"] = sorted(items, key=lambda x: x[1], reverse=True)[:top_n]
             except Exception as exc:
                 result["degree_error"] = str(exc)
