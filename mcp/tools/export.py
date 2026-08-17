@@ -108,15 +108,32 @@ def handle_get_provenance(args: dict) -> dict:
             records = tracker.get_provenance(node_id)
             result = records if isinstance(records, list) else list(records)
         except (ImportError, AttributeError):
-            # Fallback: look for provenance on the node itself
-            nodes = list(graph.find_nodes())
-            matched = [n for n in nodes if n.get("id") == node_id]
-            if matched:
-                node = matched[0]
+            result = []
+
+        # EDGE-LEVEL provenance (the FalkorDB-backed convention): each claim's anchor,
+        # source_file, and stamps live in edge properties, and FROM_SOURCE edges point at
+        # Source nodes. The in-memory ProvenanceTracker knows nothing about them, so an
+        # empty tracker answer on a backend that CAN report edges is not "no provenance".
+        if not result and hasattr(graph, "edges_of"):
+            for e in graph.edges_of(node_id):
+                props = e.get("properties") or {}
+                meta = props.get("metadata") if isinstance(props.get("metadata"), dict) else {}
+                record = {
+                    "claim": f"{e['type']} {'->' if e['direction'] == 'out' else '<-'} "
+                             f"{e.get('other_label') or e.get('other_id')}",
+                    "source": meta.get("source_file") or meta.get("source")
+                              or props.get("source_file") or props.get("source") or "",
+                    "anchor": meta.get("anchor") or props.get("anchor") or "",
+                    "ingested_at": meta.get("ingested_at") or props.get("ingested_at") or "",
+                }
+                result.append(record)
+
+        if not result:
+            # Last resort: provenance-ish fields on the node itself.
+            node = graph.find_node(node_id) if hasattr(graph, "find_node") else None
+            if node:
                 prov = node.get("provenance") or node.get("source") or node.get("metadata", {})
                 result = [prov] if prov else []
-            else:
-                result = []
 
         payload: dict = {"node_id": node_id, "provenance": result, "count": len(result)}
         if include_metadata and result:

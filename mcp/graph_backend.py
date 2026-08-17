@@ -299,6 +299,39 @@ class FalkorDBSessionGraph:
         )
         return len(result.get("records") or [])
 
+    def edges_of(self, node_id: str, live_only: bool = True) -> List[Dict[str, Any]]:
+        """Every edge touching *node_id*, both directions, with decoded properties — the
+        edge-level provenance surface (FROM_SOURCE targets + each claim's anchor/source_file/
+        stamps live in edge properties on this backend). ``live_only`` filters on
+        ``valid_until IS NULL`` (the supersession convention); pass False for full history.
+        Returns [] for an unknown node (same absent-source semantics as find_live_edges)."""
+        internal = self._resolve_internal_id(node_id)
+        if internal is None:
+            return []
+        live_clause = "WHERE r.valid_until IS NULL" if live_only else ""
+        out: List[Dict[str, Any]] = []
+        for pattern, direction in (("(n)-[r]->(m)", "out"), ("(n)<-[r]-(m)", "in")):
+            result = self._store.execute_query(
+                f"MATCH {pattern} WITH n, r, m WHERE id(n) = $i "
+                + ("AND r.valid_until IS NULL " if live_only else "")
+                + f"RETURN type(r), m.{ID_PROPERTY}, m.label, r",
+                {"i": internal},
+            )
+            for row in result.get("records") or []:
+                raw_props = row[3]
+                if hasattr(raw_props, "properties"):
+                    props = dict(raw_props.properties)
+                elif hasattr(raw_props, "__iter__"):
+                    props = dict(raw_props)
+                else:
+                    props = {}
+                out.append({
+                    "type": row[0], "direction": direction,
+                    "other_id": row[1], "other_label": row[2],
+                    "properties": _decode_properties(props),
+                })
+        return out
+
     def stats(self) -> Dict[str, Any]:
         raw = self._store.get_stats()
         return {
