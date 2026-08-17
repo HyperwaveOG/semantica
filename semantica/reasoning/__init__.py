@@ -9,6 +9,7 @@ and native Datalog evaluation.
 
 from .reasoner import Reasoner, InferenceResult, Rule, Fact, RuleType
 from .graph_reasoner import GraphReasoner
+from .abductive_reasoner import AbductiveReasoner
 from .explanation_generator import (
     Explanation,
     ExplanationGenerator,
@@ -37,6 +38,8 @@ __all__ = [
     "Rule",
     "Fact",
     "RuleType",
+    # Abductive reasoning
+    "AbductiveReasoner",
     # Rete engine
     "ReteEngine",
     "ReteNode",
