@@ -217,16 +217,122 @@ class FalkorDBSessionGraph:
         return out[skip : skip + limit] if limit is not None else out[skip:]
 
     # ------------------------------------------------------------------
-    # decisions family adapter — find_similar_decisions is the one method
-    # mcp/tools/decisions.py's query_decisions/find_precedents call that
-    # ContextGraph implements (semantica/context/context_graph.py) via its
-    # own in-memory self._decisions index (populated by record_decision,
-    # which is not implemented on this backend either — a separate,
-    # already-tracked gap, left alone here). This backend has no such
-    # private index to draw on, so it searches decision-typed NODES
-    # directly through find_nodes() instead — the same narrow interface
-    # every other backend-agnostic handler in mcp/tools/*.py already uses.
+    # decisions family adapter. record_decision WRITES a decision straight
+    # into FalkorDB as a decision-typed node (+ involves / belongs_to /
+    # made_by edges), mirroring ContextGraph.record_decision and its
+    # _add_decision_to_graph (semantica/context/context_graph.py) but WITHOUT
+    # the in-memory self._decisions index — this backend is stateless, so the
+    # read side (find_similar_decisions, below) goes back over the persisted
+    # decision NODES via find_nodes() instead. find_similar_decisions is the
+    # method mcp/tools/decisions.py's query_decisions / find_precedents call;
+    # it uses the same narrow interface every backend-agnostic handler in
+    # mcp/tools/*.py already uses.
     # ------------------------------------------------------------------
+    def record_decision(
+        self,
+        category: str,
+        scenario: str,
+        reasoning: str,
+        outcome: str,
+        confidence: float,
+        entities: Optional[List[str]] = None,
+        decision_maker: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        valid_from: Optional[Any] = None,
+        valid_until: Optional[Any] = None,
+        **kwargs: Any,
+    ) -> str:
+        """Persist a decision as a decision-typed node plus its links.
+
+        Faithful mirror of ContextGraph.record_decision's validation and
+        _add_decision_to_graph's writes (semantica/context/context_graph.py),
+        minus the in-memory index the stateless FalkorDB backend does not
+        keep. Returns the new decision id.
+        """
+        import uuid
+        from datetime import datetime
+
+        def _req(name: str, value: Any, cap: int) -> str:
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+            text = value.strip()
+            if len(text) > cap:
+                raise ValueError(f"{name} must be {cap} characters or less")
+            return text
+
+        category = _req("Category", category, 100)
+        scenario = _req("Scenario", scenario, 5000)
+        reasoning = _req("Reasoning", reasoning, 10000)
+        outcome = _req("Outcome", outcome, 1000)
+        if not isinstance(confidence, (int, float)):
+            raise ValueError("Confidence must be a number")
+        confidence = float(confidence)
+        if not (0.0 <= confidence <= 1.0):
+            raise ValueError("Confidence must be between 0.0 and 1.0")
+        if entities is not None and not isinstance(entities, list):
+            raise ValueError("Entities must be a list of strings")
+        clean_entities = [
+            e.strip() for e in (entities or []) if isinstance(e, str) and e.strip()
+        ]
+        maker = (
+            decision_maker.strip()
+            if isinstance(decision_maker, str) and decision_maker.strip()
+            else None
+        )
+        safe_metadata = {
+            k: v
+            for k, v in (metadata or {}).items()
+            if k
+            not in {
+                "category", "scenario", "reasoning", "outcome",
+                "confidence", "timestamp", "decision_maker",
+            }
+        }
+
+        decision_id = str(uuid.uuid4())
+        timestamp = datetime.now().timestamp()
+
+        # decision node
+        self.add_node(
+            decision_id,
+            "decision",
+            content=scenario,
+            valid_from=valid_from,
+            valid_until=valid_until,
+            category=category,
+            outcome=outcome,
+            confidence=confidence,
+            timestamp=timestamp,
+            recorded_at=datetime.utcnow().isoformat(),
+            scenario=scenario,
+            decision_maker=maker or "",
+            reasoning=reasoning,
+            **safe_metadata,
+            **kwargs,
+        )
+
+        # entity nodes + involves edges
+        for entity in clean_entities:
+            if not self.find_node(entity):
+                self.add_node(entity, "entity", name=entity)
+            self.add_edge(decision_id, entity, "involves", confidence=confidence)
+
+        # category node + belongs_to edge
+        category_id = f"category_{category}"
+        if not self.find_node(category_id):
+            self.add_node(category_id, "category", name=category)
+        self.add_edge(decision_id, category_id, "belongs_to")
+
+        # decision-maker node + made_by edge
+        if maker:
+            maker_id = f"maker_{maker}"
+            if not self.find_node(maker_id):
+                self.add_node(maker_id, "decision_maker", name=maker)
+            self.add_edge(decision_id, maker_id, "made_by")
+
+        log.info("recorded decision %s in category %s", decision_id, category)
+        return decision_id
+
     def find_similar_decisions(
         self,
         scenario: str,
