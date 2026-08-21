@@ -156,7 +156,11 @@ ADD_ENTITY = {
     "properties": {
         "id": {
             "type": "string",
-            "description": "Unique node identifier",
+            "description": (
+                "Unique node identifier. Optional — when omitted, a stable id "
+                "is auto-generated (slugified from 'label' when given, else a "
+                "random id) and returned in the response."
+            ),
         },
         "label": {
             "type": "string",
@@ -171,7 +175,7 @@ ADD_ENTITY = {
             "description": "Additional key-value properties",
         },
     },
-    "required": ["id"],
+    "required": [],
 }
 
 ADD_RELATIONSHIP = {

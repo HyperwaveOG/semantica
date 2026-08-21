@@ -25,7 +25,10 @@ Memory Management:
     - Retention Policy: Time-based memory retention and cleanup
     - Memory Statistics: Counter-based statistics tracking
     - Conversation History: Temporal-based conversation history retrieval
-    - Memory Deletion: Cascading deletion from vector store and memory index
+    - Memory Deletion: Tombstone by default (metadata `valid_until` +
+      `superseded_at`, excluded from retrieve()/search(), content stays
+      recoverable); SEMANTICA_HARD_DELETE=1 restores upstream's permanent
+      erase from the vector store and memory index
 
 Key Features:
     - Persistent memory storage for agents
@@ -74,9 +77,15 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 import yaml
 
+from ..kg.temporal_model import serialize_temporal_value
 from ..utils.logging import get_logger
 from ..utils.progress_tracker import get_progress_tracker
 from ..utils.types import EntityDict, RelationshipDict
+
+# Config flag restoring upstream's permanent-erase delete_memory behavior.
+# Default (unset/falsy) = tombstone: see delete_memory / _tombstone_memory_item.
+_HARD_DELETE_ENV_VAR = "SEMANTICA_HARD_DELETE"
+_HARD_DELETE_TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
 class _UniqueKeySafeLoader(yaml.SafeLoader):
@@ -117,7 +126,21 @@ _UniqueKeySafeLoader.add_constructor(
 
 @dataclass
 class MemoryItem:
-    """Memory item structure."""
+    """Memory item structure.
+
+    Asymmetry note (data/plans/2026-08-16/nomic-embedder-migration-plan.md,
+    BUILD 2): unlike a KG relationship -- normalized through
+    semantica/kg/temporal_model.py's BiTemporalFact (`valid_from` /
+    `valid_until` / `recorded_at` / `superseded_at` as first-class fields) --
+    MemoryItem carries a single `timestamp` upstream; there is no bi-temporal
+    machinery wired to AgentMemory. Bi-temporal discipline on memory items is
+    therefore the CALLER's, not the API's: AgentMemory.delete_memory's
+    tombstone path rides `valid_until` / `superseded_at` in `metadata` (the
+    same field spelling as BiTemporalFact, via
+    `kg.temporal_model.serialize_temporal_value`), not on the dataclass
+    itself. A future canonical merge that wants MemoryItem to carry these as
+    real fields must add them explicitly; nothing here enforces the shape.
+    """
 
     content: str
     timestamp: datetime
@@ -501,6 +524,13 @@ class AgentMemory:
                             if memory_id in self.memory_items:
                                 memory_item = self.memory_items[memory_id]
 
+                                # Tombstoned items are excluded from retrieval
+                                # even if a stale vector index still returns
+                                # them (exclusion happens at the memory layer,
+                                # not only the vector store).
+                                if self._is_tombstoned(memory_item):
+                                    continue
+
                                 # Apply filters
                                 if not self._matches_filters(memory_item, filters):
                                     continue
@@ -573,20 +603,90 @@ class AgentMemory:
             "relationships": memory_item.relationships,
         }
 
-    def delete_memory(self, memory_id: str, *, skip_vector: bool = False) -> bool:
+    def delete_memory(
+        self,
+        memory_id: str,
+        *,
+        skip_vector: bool = False,
+        _force_hard_delete: bool = False,
+    ) -> bool:
         """
         Delete memory item.
 
+        Deletion is forbidden in the erasing sense (specs/kg/supersession-spec.md
+        rule 4, extended to memory items: "Deletion stays forbidden on both
+        sides ... history stays walkable"). By default this is a TOMBSTONE
+        delete: the item is stamped invalid in place (metadata `valid_until` +
+        `superseded_at`, the BiTemporalFact spelling used by
+        semantica/kg/temporal_model.py) and excluded from `retrieve()`/
+        `search()` results, but its row and vector history remain recoverable
+        -- it stays in `self.memory_items` and can still be read back via
+        `get()`/`get_memory()`. Removing its vectors from the ACTIVE vector
+        index is fine (exclusion, not erasure).
+
+        Set the `SEMANTICA_HARD_DELETE` environment variable to a truthy value
+        (`1`, `true`, `yes`, `on`) to restore upstream's permanent-erase
+        behavior for the whole process.
+
         Args:
             memory_id: Memory identifier
+            skip_vector: If True, a caller is staging an atomic local update
+                and will resync vectors itself; skip vector-store mutation
+                here.
+            _force_hard_delete: Internal-only. Used by `_replace_memory_item`
+                to atomically clear a row immediately before recreating it
+                under the same id -- that is a content replacement, not a
+                user-visible delete, so it must never be left tombstoned (and
+                must never recurse back into the tombstone branch). Do not
+                pass this from application code; use `SEMANTICA_HARD_DELETE`
+                instead.
 
         Returns:
-            True if deleted successfully
+            True if the item was deleted/tombstoned; False if it did not
+            exist or was already tombstoned.
         """
         if memory_id not in self.memory_items:
             return False
 
-        # Remove from vector store unless a caller is staging an atomic local update.
+        memory_item = self.memory_items[memory_id]
+
+        if _force_hard_delete or self._hard_delete_enabled():
+            return self._hard_delete_memory_item(
+                memory_id, memory_item, skip_vector=skip_vector
+            )
+
+        if self._is_tombstoned(memory_item):
+            # Already tombstoned -- nothing left to delete.
+            return False
+
+        return self._tombstone_memory_item(
+            memory_id, memory_item, skip_vector=skip_vector
+        )
+
+    @staticmethod
+    def _hard_delete_enabled() -> bool:
+        """True when SEMANTICA_HARD_DELETE requests upstream erase-on-delete."""
+        return (
+            os.environ.get(_HARD_DELETE_ENV_VAR, "").strip().lower()
+            in _HARD_DELETE_TRUTHY
+        )
+
+    @staticmethod
+    def _is_tombstoned(memory_item: "MemoryItem") -> bool:
+        """A tombstoned item carries a closed `valid_until` (BiTemporalFact
+        spelling -- see the asymmetry note on MemoryItem)."""
+        return memory_item.metadata.get("valid_until") is not None
+
+    def _tombstone_memory_item(
+        self, memory_id: str, memory_item: "MemoryItem", *, skip_vector: bool
+    ) -> bool:
+        """Mark an item invalid in place; content and its dict entry survive.
+
+        Only the ACTIVE-index/auxiliary structures are pruned (vector store,
+        `memory_index`, `short_term_memory`) -- exclusion, not erasure, per
+        supersession-spec rule 4. The canonical row stays in
+        `self.memory_items`, so `get()`/`get_memory()` can still recover it.
+        """
         if not skip_vector:
             if self.vector_store:
                 try:
@@ -598,7 +698,47 @@ class AgentMemory:
                     self.logger.warning(f"Failed to delete from vector store: {e}")
             self._vector_ids.pop(memory_id, None)
 
-        memory_item = self.memory_items[memory_id]
+        closed_at = serialize_temporal_value(datetime.now(timezone.utc))
+        memory_item.metadata["valid_until"] = closed_at
+        memory_item.metadata["superseded_at"] = closed_at
+
+        # Remove every occurrence in case a custom ID was stored more than once.
+        self.memory_index = deque(
+            (item_id for item_id in self.memory_index if item_id != memory_id),
+            maxlen=self.memory_index.maxlen,
+        )
+
+        self.short_term_memory = [
+            item for item in self.short_term_memory if item.memory_id != memory_id
+        ]
+
+        self.stats["total_items"] = max(0, self.stats["total_items"] - 1)
+        item_type = memory_item.metadata.get("type", "general")
+        if item_type in self.stats["items_by_type"]:
+            self.stats["items_by_type"][item_type] = max(
+                0, self.stats["items_by_type"][item_type] - 1
+            )
+            if self.stats["items_by_type"][item_type] == 0:
+                del self.stats["items_by_type"][item_type]
+
+        self.logger.debug(f"Tombstoned memory item: {memory_id}")
+        return True
+
+    def _hard_delete_memory_item(
+        self, memory_id: str, memory_item: "MemoryItem", *, skip_vector: bool
+    ) -> bool:
+        """Upstream-compatible hard delete: item + vectors permanently removed."""
+        # Remove from vector store unless a caller is staging an atomic local update.
+        if not skip_vector:
+            if self.vector_store:
+                try:
+                    vector_ids = list(self._vector_ids.get(memory_id, [])) or [
+                        memory_id
+                    ]
+                    self._delete_vector_ids(vector_ids)
+                except Exception as e:
+                    self.logger.warning(f"Failed to delete from vector store: {e}")
+            self._vector_ids.pop(memory_id, None)
 
         # Remove from memory
         del self.memory_items[memory_id]
@@ -990,6 +1130,8 @@ class AgentMemory:
         results = []
 
         for memory_id, memory_item in self.memory_items.items():
+            if self._is_tombstoned(memory_item):
+                continue
             if not self._matches_filters(memory_item, filters):
                 continue
 
@@ -1063,19 +1205,27 @@ class AgentMemory:
     # Basic Operations
     def exists(self, memory_id: str) -> bool:
         """
-        Check if memory exists.
+        Check if memory exists (live, i.e. not tombstoned).
+
+        A tombstoned item (see `delete_memory`) still has a row in the
+        store -- `get()`/`get_memory()` can still recover its content -- but
+        `exists()` reports False for it, mirroring "live population by
+        default" for every other discovery surface (`retrieve`, `search`).
 
         Args:
             memory_id: Memory ID to check
 
         Returns:
-            True if exists, False otherwise
+            True if a live (non-tombstoned) memory exists, False otherwise
 
         Example:
             >>> if memory.exists("mem123"):
             ...     print("Memory exists")
         """
-        return memory_id in self.memory_items
+        memory_item = self.memory_items.get(memory_id)
+        if memory_item is None:
+            return False
+        return not self._is_tombstoned(memory_item)
 
     def count(self, **filters) -> int:
         """
@@ -1179,7 +1329,12 @@ class AgentMemory:
         replacement_options = dict(options)
         sync_vector = not replacement_options.pop("skip_vector", False)
         try:
-            self.delete_memory(memory_id, skip_vector=True)
+            # This is a content replacement under the same id, not a
+            # user-visible delete: it must clear the row outright (never
+            # tombstone) so the immediate re-store below lands cleanly, and
+            # so store()'s "memory_id already exists" check doesn't recurse
+            # back into this method against a still-present tombstoned row.
+            self.delete_memory(memory_id, skip_vector=True, _force_hard_delete=True)
             new_id = self.store(
                 content,
                 metadata=metadata,

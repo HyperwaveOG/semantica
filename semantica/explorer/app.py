@@ -96,6 +96,43 @@ def create_app(
         if prov_path is not None:
             active_session.set_provenance_storage_path(prov_path)
 
+    # Attach a TripletStore to the session graph when configured. Several routes
+    # already probe `session.graph.store` (e.g. routes/ontology.py builds
+    # OntologyEngine(store=session.graph.store if hasattr(...) else None) for the
+    # SKOS vocabulary/schemes surface) — but a session built from a ContextGraph
+    # or a loaded JSON file never carries one, so those surfaces read empty.
+    # SEMANTICA_TRIPLET_STORE_PATH names an embedded-Oxigraph directory and
+    # closes that gap without changing any route.
+    triplet_path = os.environ.get("SEMANTICA_TRIPLET_STORE_PATH", "").strip()
+    if triplet_path and not hasattr(active_session.graph, "store"):
+
+        class _LazyTripletStore:
+            """Defer opening the store until the first real use.
+
+            The embedded Oxigraph backend is single-process (an on-disk LOCK),
+            and the console-script launch chain can run this module in more
+            than one interpreter (venv shim + managed interpreter, same argv) —
+            an eager open in the parent then starves the child that actually
+            serves. Only the serving process ever receives a request, so
+            first-use construction guarantees the right process takes the lock.
+            """
+
+            def __init__(self, path: str) -> None:
+                self._path = path
+                self._store = None
+
+            def _real(self):
+                if self._store is None:
+                    from ..triplet_store import TripletStore
+
+                    self._store = TripletStore(backend="oxigraph", path=self._path)
+                return self._store
+
+            def __getattr__(self, name):
+                return getattr(self._real(), name)
+
+        active_session.graph.store = _LazyTripletStore(triplet_path)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         import logging as _lifespan_logging

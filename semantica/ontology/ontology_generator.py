@@ -1201,5 +1201,10 @@ class SHACLGenerator:
 
     def _resolve_xsd(self, range_str: str) -> str:
         """Map ontology range strings to xsd:-prefixed datatypes."""
-        key = range_str.lower().strip()
-        return self._XSD_ALIASES.get(key, f"xsd:{range_str}")
+        raw = range_str.strip()
+        if raw.lower().startswith("xsd:"):
+            # Already prefixed (e.g. by _infer_property_type) — strip before
+            # lookup so we don't double-prefix into "xsd:xsd:string".
+            raw = raw[len("xsd:"):]
+        key = raw.lower()
+        return self._XSD_ALIASES.get(key, f"xsd:{raw}")

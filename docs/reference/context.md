@@ -586,6 +586,20 @@ history = memory.get_conversation_history(conversation_id="conv_001", max_items=
 | `max_memory_size` | `int` | `10000` | Max items before LRU eviction |
 | `retention_policy` | `str` | `"unlimited"` | `"N_days"` (e.g. `"30_days"`) or `"unlimited"` |
 
+### Deletion Is a Tombstone, Not an Erase
+
+`delete_memory()` (and everything built on it -- `forget()`, `delete()`, `clear_memory()`, `clear()`, `batch_delete()`, retention-policy cleanup) does not erase an item by default. It stamps the item invalid in place -- `metadata["valid_until"]` and `metadata["superseded_at"]`, both set to the deletion moment, the same field spelling `ContextGraph`'s bi-temporal edges use (`BiTemporalFact`) -- and excludes it from `retrieve()` / `search()`. The row itself, and its content, stay in the store and remain readable through `get()` / `get_memory()`; only its entry in the *active* vector index and the recency/conversation indexes is removed (exclusion, not erasure).
+
+```python
+memory.delete_memory(memory_id)
+memory.get_memory(memory_id)          # still returns the content
+memory.retrieve("the same query")     # no longer surfaces it
+```
+
+Set `SEMANTICA_HARD_DELETE=1` (also accepts `true`, `yes`, `on`) in the environment to restore upstream's original permanent-delete behavior for the whole process -- the item and its vectors are removed outright, matching pre-fork semantics.
+
+**Asymmetry with `ContextGraph`:** a KG relationship carries `valid_from` / `valid_until` / `recorded_at` / `superseded_at` as normalized, first-class fields (`semantica/kg/temporal_model.py`'s `BiTemporalFact`). `MemoryItem` is still single-timestamp upstream -- it has no such fields, and nothing in the base API enforces bi-temporal discipline on memories. The tombstone fields above ride in `MemoryItem.metadata` by this fork's convention, not by an API contract; a caller reading memory metadata directly should not assume `valid_until` is always present, only that its presence means "excluded from retrieve/search."
+
 ### Markdown Round Trips
 
 `AgentMemory` can export human-editable Markdown and import the edited files back.

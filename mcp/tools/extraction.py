@@ -28,7 +28,7 @@ def handle_extract_entities(args: dict) -> dict:
     _clear_cache()
     try:
         from semantica.semantic_extract import NamedEntityRecognizer
-        entities = NamedEntityRecognizer().extract(text) or []
+        entities = NamedEntityRecognizer().extract_entities(text) or []
         return {
             "entities": [
                 {
@@ -55,7 +55,7 @@ def handle_extract_relations(args: dict) -> dict:
     _clear_cache()
     try:
         from semantica.semantic_extract import NamedEntityRecognizer, RelationExtractor, TripletExtractor
-        entities = NamedEntityRecognizer().extract(text) or []
+        entities = NamedEntityRecognizer().extract_entities(text) or []
         relations = RelationExtractor().extract(text, entities) or []
         triplets = TripletExtractor().extract(text) or []
         return {
@@ -102,7 +102,7 @@ def handle_extract_all(args: dict) -> dict:
             TripletExtractor,
         )
 
-        entities = NamedEntityRecognizer().extract(text) or []
+        entities = NamedEntityRecognizer().extract_entities(text) or []
         result["entities"] = [
             {"label": getattr(e, "label", str(e)), "type": getattr(e, "type", None)}
             for e in entities
@@ -118,7 +118,7 @@ def handle_extract_all(args: dict) -> dict:
         ]
 
         if include_events:
-            events = EventDetector().extract(text) or []
+            events = EventDetector().detect_events(text) or []
             result["events"] = [
                 {"type": getattr(ev, "type", None),
                  "trigger": getattr(ev, "trigger", str(ev))}

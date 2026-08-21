@@ -275,11 +275,13 @@ class PropertyGenerator:
         elif isinstance(value, float):
             return "xsd:double"
         elif isinstance(value, str):
-            # Check if it's a date
-            if self._is_date(value):
-                return "xsd:date"
-            elif self._is_datetime(value):
+            # Check datetime first (more specific) — _is_date's patterns
+            # prefix-match, so a full ISO datetime like "2024-01-15T10:30:00"
+            # would otherwise be misclassified as xsd:date.
+            if self._is_datetime(value):
                 return "xsd:dateTime"
+            elif self._is_date(value):
+                return "xsd:date"
             else:
                 return "xsd:string"
         else:
