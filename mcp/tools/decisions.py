@@ -62,10 +62,16 @@ def handle_query_decisions(args: dict) -> dict:
         else:
             nodes = graph.find_nodes(node_type="decision")
             decisions = list(nodes)[:limit * 5]  # over-fetch for filtering
+            # find_nodes() nests decision fields under "metadata" (see
+            # FalkorDBSessionGraph._node_to_dict); accept either shape so the
+            # filter works on both the FalkorDB backend and any dict that
+            # carries the field top-level.
+            def _field(d: dict, key: str):
+                return d.get(key, (d.get("metadata") or {}).get(key))
             if category:
-                decisions = [d for d in decisions if d.get("category") == category]
+                decisions = [d for d in decisions if _field(d, "category") == category]
             if outcome_filter:
-                decisions = [d for d in decisions if d.get("outcome") == outcome_filter]
+                decisions = [d for d in decisions if _field(d, "outcome") == outcome_filter]
             decisions = decisions[:limit]
         return {"decisions": decisions, "count": len(decisions)}
     except Exception as exc:
