@@ -617,7 +617,7 @@ export const GRAPH_THEME: GraphTheme = {
         minSize: 0,
       },
       biomolecule: {
-        label: "Biomolecule",
+        label: "Tool / Project",
         shapeKind: 1,
         aspectRatio: 1,
         fillAlpha: 0.9,
@@ -627,7 +627,7 @@ export const GRAPH_THEME: GraphTheme = {
         minSize: 1.2,
       },
       condition: {
-        label: "Condition",
+        label: "Task / Rule",
         shapeKind: 2,
         aspectRatio: 1.04,
         fillAlpha: 0.88,
@@ -637,7 +637,7 @@ export const GRAPH_THEME: GraphTheme = {
         minSize: 1.6,
       },
       compound: {
-        label: "Compound",
+        label: "Concept / Idea",
         shapeKind: 3,
         aspectRatio: 1.48,
         fillAlpha: 0.88,
@@ -647,7 +647,7 @@ export const GRAPH_THEME: GraphTheme = {
         minSize: 1.4,
       },
       process: {
-        label: "Process",
+        label: "Provenance / Decision",
         shapeKind: 4,
         aspectRatio: 1.1,
         fillAlpha: 0.87,

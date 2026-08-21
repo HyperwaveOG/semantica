@@ -1,10 +1,14 @@
 import type { GraphEntityShapeVariant } from "./graphTheme";
 
+// Weave vocabulary mapping (2026-08-21) — replaces the upstream biopharma demo
+// aliases (gene/disease/drug/pathway), which mislabeled Weave nodes whenever an
+// ordinary word like "target" or "module" appeared. Keyed on the DECLARED node
+// types (Tool, Task, Concept, Idea, Source, decision, ...), first match wins.
 export const ENTITY_SHAPE_ALIASES: Array<[GraphEntityShapeVariant, RegExp]> = [
-  ["biomolecule", /\b(gene|protein|enzyme|receptor|target|transcript|rna|dna|mirna|biomolecule|peptide)\b/i],
-  ["condition", /\b(disease|condition|phenotype|symptom|disorder|syndrome|diagnosis|pathology|trait)\b/i],
-  ["compound", /\b(drug|chemical|compound|metabolite|molecule|small[_\s-]?molecule|ligand|therapeutic|medication|substance)\b/i],
-  ["process", /\b(pathway|process|mechanism|function|ontology|biological[_\s-]?process|cellular[_\s-]?process|program|module)\b/i],
+  ["biomolecule", /\b(tool|hardware|token|project)\b/i],
+  ["condition", /\b(task|weakness|risk[_\s-]?rule|rule)\b/i],
+  ["compound", /\b(concept|idea|pattern|strategy|architecture|metric|indicator|signal)\b/i],
+  ["process", /\b(source|session|decision|provenance|profile|screening|seasonality)\b/i],
 ];
 
 export function classifyEntityShape(
